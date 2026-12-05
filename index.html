@@ -290,11 +290,12 @@ async function loadAll() {
   // them in parallel let a CDN serve a fresh one alongside a cached stale
   // one after a monthly refresh. Versioning the big file by the small
   // file's stamp keeps the pair consistent AND lets data.bin cache hard.
-  const meta = await fetch('meta.json', { cache: 'no-cache' }).then(r => r.json());
+  const meta = await fetch('meta.json?h=' + Math.floor(Date.now()/3600000), { cache: 'no-cache' }).then(r => r.json());
   const stamp = encodeURIComponent(meta.generated || meta.n || '0');
   const bin = await fetch(`data.bin?v=${stamp}`).then(r => r.arrayBuffer());
   const dv = new DataView(bin);
   const N = dv.getUint32(0, true);
+  if (N !== meta.n) throw new Error("Map and metadata counts differ");
   let off = 4;
   const boro  = new Uint8Array(bin, off, N); off += N;
   const mayor = new Uint8Array(bin, off, N); off += N;
