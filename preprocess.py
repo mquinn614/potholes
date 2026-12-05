@@ -10,6 +10,7 @@ Output: data.bin (parallel arrays) + meta.json (small).
 Sorted ascending by month so the browser can binary-search a current frame.
 """
 
+from nyc_dates import parse_date
 import csv, json, re, struct, sys
 from collections import defaultdict
 from datetime import date, datetime, timezone
@@ -67,6 +68,7 @@ def centroid(wkt):
     return (sx / n, sy / n)
 
 print(f"Reading {SRC.name}…")
+today = datetime.now(timezone.utc).date()
 events = []
 skipped = 0
 # Days from report to close, citizen-sourced (CTZ) orders only, keyed by
@@ -76,15 +78,12 @@ ctz_lags = defaultdict(list)
 with SRC.open(newline="") as f:
     r = csv.DictReader(f)
     for row in r:
-        d = row["RptClosed"]
-        if not d or len(d) != 10:
-            skipped += 1; continue
         try:
-            mm, dd, yyyy = d.split("/")
-            y, m = int(yyyy), int(mm)
+            closed = parse_date(row["RptClosed"])
+            y, m = closed.year, closed.month
         except ValueError:
             skipped += 1; continue
-        if y < EPOCH_Y or y > 2030:
+        if y < EPOCH_Y or closed > today:
             skipped += 1; continue
 
         b = BORO.get(row["Boro"])
@@ -105,14 +104,16 @@ with SRC.open(newline="") as f:
 
         if (row.get("Source") or "").strip() == "CTZ":
             try:
-                rmm, rdd, ryyyy = (row.get("RptDate") or "").split("/")
-                lag = (date(y, m, int(dd)) - date(int(ryyyy), int(rmm), int(rdd))).days
+                lag = (closed - parse_date(row["RptDate"])).days
                 if lag >= 0:
                     ctz_lags[mo].append(lag)
             except ValueError:
                 pass
 
 print(f"Parsed {len(events)} events, skipped {skipped}.")
+
+if not events or not ctz_lags:
+    sys.exit("Missing closure or report dates. Check the NYC export format.")
 
 events.sort(key=lambda e: e[0])
 N = len(events)
@@ -139,7 +140,7 @@ pad(buf, 4)
 for _, _, _, lon, lat in events:
     buf += struct.pack("<ff", lon, lat)
 
-(OUT_DIR / "data.bin").write_bytes(bytes(buf))
+
 
 # Per-month tallies for the running counter / histogram.
 last_month = events[-1][0]
@@ -192,6 +193,13 @@ meta = {
         {"month": "2026-01", "label": "Mamdani takes office"},
     ],
 }
+previous = OUT_DIR / "meta.json"
+if previous.exists():
+    old = json.loads(previous.read_text())
+    if meta["dataThrough"] < old["dataThrough"] or N < old["n"] * 0.99:
+        sys.exit("Closure coverage regressed. Keeping the previous snapshot.")
+print(f"Coverage through {meta['dataThrough']}")
+(OUT_DIR / "data.bin").write_bytes(buf)
 (OUT_DIR / "meta.json").write_text(json.dumps(meta))
 
 size_mb = (OUT_DIR / "data.bin").stat().st_size / (1024*1024)
